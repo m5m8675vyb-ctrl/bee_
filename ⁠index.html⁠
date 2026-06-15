@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>小蜜蜂大冒险 - 完整规则版</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #d0f0fd;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Microsoft YaHei', -apple-system, sans-serif;
+            user-select: none;
+        }
+        /* 游戏外框：用来固定按钮和弹窗的位置 */
+        .game-container {
+            position: relative;
+        }
+        canvas {
+            background: linear-gradient(to bottom, #1A91D1, #69BCEB, #BCE7FC);
+            box-shadow: 0 12px 36px rgba(0,0,0,0.3);
+            border-radius: 12px;
+            cursor: pointer;
+            display: block;
+        }
+        /* “规则” 按钮样式 */
+        #ruleBtn {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            background: #FFD700;
+            border: 2px solid #222;
+            border-radius: 20px;
+            padding: 6px 16px;
+            font-size: 14px;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 4px 0 #222;
+            font-family: 'Microsoft YaHei', sans-serif;
+            z-index: 5;
+        }
+        #ruleBtn:active {
+            box-shadow: 0 1px 0 #222;
+            transform: translateY(3px);
+        }
+        /* 规则弹窗样式 */
+        #ruleModal {
+            display: none; /* 默认隐藏 */
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 280px;
+            background: white;
+            border: 3px solid #222;
+            border-radius: 12px;
+            padding: 20px;
+            text-align: center;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+            z-index: 10;
+        }
+        #ruleModal h2 {
+            margin-top: 0;
+            color: #FFA500;
+            font-size: 22px;
+        }
+        #ruleModal p {
+            font-size: 14px;
+            line-height: 1.6;
+            color: #333;
+            text-align: left;
+            margin: 15px 0;
+        }
+        /* 弹窗关闭按钮 */
+        #closeBtn {
+            background: #31945D;
+            color: white;
+            border: 2px solid #222;
+            border-radius: 6px;
+            padding: 6px 24px;
+            font-size: 14px;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 3px 0 #222;
+        }
+        #closeBtn:active {
+            box-shadow: 0 1px 0 #222;
+            transform: translateY(2px);
+        }
+    </style>
+</head>
+<body>
+
+<div class="game-container">
+    <canvas id="gameCanvas" width="400" height="600"></canvas>
+    <button id="ruleBtn" onclick="showRules(event)">规则</button>
+    
+    <div id="ruleModal">
+        <h2>游戏规则</h2>
+        <p>
+            1. 点击屏幕或按【空格键】让小蜜蜂向上飞。<br>
+            2. 不要撞到树木、天空或地面。<br>
+            3. 每穿过一棵树得1分。<br>
+            4. 每得3分，游戏速度会变快，难度增加！
+        </p>
+        <button id="closeBtn" onclick="hideRules(event)">知道了</button>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+// --- 游戏初始配置 ---
+const GRAVITY = 0.38;
+const JUMP = -6.2;
+let currentSpeed = 2.5;       
+let spawnRate = 90;           
+const PIPE_GAP = 165;
+const PIPE_WIDTH = 75;
+
+// --- 游戏状态 ---
+let bee = { x: 100, y: 300, radius: 14, velocity: 0 };
+let pipes = [];
+let clouds = [];       
+let particles = [];    
+let frameCount = 0;
+let score = 0;
+let gameOver = false;
+let gameStarted = false; 
+let isPaused = false; // 一时停止フラグ
+
+// --- 音频系统 ---
+let audioCtx = null;
+let bgmInterval = null;
+let bgmStep = 0;
+
+function initAudio() {
+    if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+}
+
+function playSound(freq, type, duration, vol=0.1) {
+    if (!audioCtx) return;
+    try {
+        let osc = audioCtx.createOscillator();
+        let gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    } catch(e) {}
+}
+
+function playFlapSound() {
+    if (!audioCtx) return;
+    try {
+        let osc = audioCtx.createOscillator();
+        let gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+        osc.frequency.linearRampToValueAtTime(300, audioCtx.currentTime + 0.1);
+        gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+        gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.1);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.1);
+    } catch(e) {}
+}
+
+function playGameOverSound() {
+    if (!audioCtx) return;
+    try {
+        let osc = audioCtx.createOscillator();
+        let gain = audioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+        osc.frequency.linearRampToValueAtTime(80, audioCtx.currentTime + 0.6);
+        gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+        gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.6);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.6);
+    } catch(e) {}
+}
+
+const bgmNotes = [261.63, 293.66, 329.63, 349.23, 392.00, 349.23, 329.63, 293.66]; 
+function startBGM() {
+    if (bgmInterval) clearInterval(bgmInterval);
+    bgmStep = 0;
+    bgmInterval = setInterval(() => {
+        if (!gameOver && gameStarted && !isPaused) { // 一时停止中も音を止める
+            let note = bgmNotes[bgmStep % bgmNotes.length];
+            playSound(note, 'triangle', 0.2, 0.04);
+            bgmStep++;
+        }
+    }, 250); 
+}
+
+// --- 弹窗控制函数 ---
+function showRules(event) {
+    event.stopPropagation(); // 防止触发蜂群跳跃
+    isPaused = true;
+    document.getElementById("ruleModal").style.display = "block";
+}
+
+function hideRules(event) {
+    event.stopPropagation();
+    isPaused = false;
+    document.getElementById("ruleModal").style.display = "none";
+    initAudio(); 
+}
+
+// --- 初始化背景云朵 ---
+function initClouds() {
+    clouds = [
+        { x: 50,  y: 60,  size: 35, speed: 0.2 },
+        { x: 250, y: 120, size: 50, speed: 0.1 }, 
+        { x: 150, y: 200, size: 25, speed: 0.3 }
+    ];
+}
+initClouds();
+
+// --- 输入处理 ---
+function flap() {
+    if (isPaused) return; // 弹窗打开时禁止跳跃
+    
+    initAudio();
+    if (!gameStarted) {
+        gameStarted = true;
+        startBGM();
+    }
+
+    if (gameOver) {
+        resetGame();
+        return;
+    }
+    
+    bee.velocity = JUMP;
+    playFlapSound(); 
+    
+    for(let i=0; i<6; i++) createParticle();
+}
+
+window.addEventListener("keydown", (e) => {
+    if (e.code === "Space") flap();
+});
+canvas.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    flap();
+}, { passive: false });
+canvas.addEventListener("mousedown", flap);
+
+// --- 重置游戏 ---
+function resetGame() {
+    bee.y = 300;
+    bee.velocity = 0;
+    pipes = [];
+    particles = [];
+    initClouds();
+    score = 0;
+    currentSpeed = 2.5; 
+    spawnRate = 90;    
+    gameOver = false;
+    frameCount = 0;
+}
+
+// --- 创建粒子 ---
+function createParticle() {
+    particles.push({
+        x: bee.x - 10,
+        y: bee.y + (Math.random() * 10 - 5),
+        vx: -Math.random() * 2 - 1, 
+        vy: Math.random() * 2 - 1,
+        size: Math.random() * 4 + 2,
+        alpha: 1,
+        color: Math.random() > 0.4 ? "#FFF" : "#FFD700" 
+    });
+}
+
+// --- 核心逻辑更新 ---
+function update() {
+    if (isPaused) return; // 弹窗打开时暂停游戏更新
+
+    frameCount++;
+
+    // 云朵移动
+    clouds.forEach(c => {
+        c.x -= c.speed;
+        if (c.x + c.size * 2 < 0) {
+            c.x = canvas.width + c.size;
+            c.y = Math.random() * 250 + 30;
+        }
+    });
+
+    if (!gameStarted || gameOver) return;
+
+    // 蜜蜂物理计算
+    bee.velocity += GRAVITY;
+    bee.y += bee.velocity;
+
+    if (bee.y + bee.radius > canvas.height || bee.y - bee.radius < 0) {
+        gameOver = true;
+        playGameOverSound(); 
+    }
+
+    // 产生尾部粒子
+    if (frameCount % 2 === 0) createParticle();
+
+    // 更新粒子
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.x += p.vx; p.y += p.vy; p.alpha -= 0.02;
+        if (p.alpha <= 0) particles.splice(i, 1);
+    }
+
+    // 树木生成
+    if (frameCount % spawnRate === 0) {
+        let minHeight = 60;
+        let maxHeight = canvas.height - PIPE_GAP - minHeight;
+        let topHeight = Math.floor(Math.random() * (maxHeight - minHeight + 1)) + minHeight;
+
+        pipes.push({
+            x: canvas.width,
+            topHeight: topHeight,
+            passed: false,
+            honeyY: 0, 
+            honeySpeed: Math.random() * 0.5 + 0.3
+        });
+    }
+
+    for (let i = pipes.length - 1; i >= 0; i--) {
+        let p = pipes[i];
+        p.x -= currentSpeed; 
+
+        p.honeyY += p.honeySpeed;
+        if(p.honeyY > 40) p.honeyY = 0;
+
+        // 得分判定
+        if (!p.passed && p.x + PIPE_WIDTH < bee.x) {
+            score++;
+            p.passed = true;
+            playSound(587.33, 'sine', 0.15, 0.1); 
+
+            // 动态难度系统
+            if (score % 3 === 0) {
+                currentSpeed += 0.4;             
+                spawnRate = Math.max(50, spawnRate - 10); 
+            }
+        }
+
+        // 碰撞检测
+        if (
+            bee.x + bee.radius > p.x &&
+            bee.x - bee.radius < p.x + PIPE_WIDTH &&
+            (bee.y - bee.radius < p.topHeight || bee.y + bee.radius > p.topHeight + PIPE_GAP)
+        ) {
+            gameOver = true;
+            playGameOverSound(); 
+        }
+
+        if (p.x + PIPE_WIDTH < 0) {
+            pipes.splice(i, 1);
+        }
+    }
+}
+
+// --- 画面渲染 ---
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // 1. 绘制背景云朵
+    ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+    clouds.forEach(c => {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.size, 0, Math.PI * 2);
+        ctx.arc(c.x + c.size * 0.6, c.y - c.size * 0.4, c.size * 0.8, 0, Math.PI * 2);
+        ctx.arc(c.x + c.size * 1.2, c.y, c.size * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+    });
+
+    // 2. 绘制尾部粒子
+    particles.forEach(p => {
+        ctx.save();
+        ctx.globalAlpha = p.alpha;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    });
+
+    // 3. 绘制树木
+    pipes.forEach(p => {
+        ctx.fillStyle = "#7A5230"; 
+        ctx.fillRect(p.x, 0, PIPE_WIDTH, p.topHeight);
+        ctx.fillRect(p.x, p.topHeight + PIPE_GAP, PIPE_WIDTH, canvas.height - (p.topHeight + PIPE_GAP));
+
+        ctx.fillStyle = "#5C3A1F";
+        ctx.fillRect(p.x, 0, 10, p.topHeight);
+        ctx.fillRect(p.x, p.topHeight + PIPE_GAP, 10, canvas.height);
+
+        ctx.fillStyle = "#31945D"; 
+        ctx.beginPath();
+        for(let i=0; i<=PIPE_WIDTH; i+=20) {
+            ctx.arc(p.x + i, p.topHeight, 16, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        ctx.beginPath();
+        for(let i=0; i<=PIPE_WIDTH; i+=20) {
+            ctx.arc(p.x + i, p.topHeight + PIPE_GAP, 16, 0, Math.PI * 2);
+        }
+        ctx.fill();
+
+        ctx.fillStyle = "#FFA500"; 
+        ctx.fillRect(p.x + PIPE_WIDTH/2 - 4, p.topHeight - 15, 8, 15 + p.honeyY * 0.5);
+        ctx.beginPath();
+        ctx.arc(p.x + PIPE_WIDTH/2, p.topHeight + p.honeyY * 0.5, 5, 0, Math.PI * 2);
+        ctx.fill();
+    });
+
+    // 4. 绘制小蜜蜂
+    ctx.save();
+    ctx.translate(bee.x, bee.y);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, bee.radius, 0, Math.PI * 2);
+    ctx.fillStyle = "#FFD700";
+    ctx.fill();
+    ctx.strokeStyle = "#222";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = "#222";
+    ctx.fillRect(-5, -bee.radius + 2, 4, (bee.radius * 2) - 4);
+    ctx.fillRect(3, -bee.radius + 3, 3, (bee.radius * 2) - 6);
+
+    ctx.beginPath();
+    ctx.arc(6, -3, 2, 0, Math.PI * 2);
+    ctx.fillStyle = "#222";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(4, 2, 3, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 105, 180, 0.6)"; 
+    ctx.fill();
+
+    ctx.beginPath();
+    let wingY = Math.sin(Date.now() / 35) * 6 - 12;
+    ctx.ellipse(-4, wingY, 6, 11, Math.PI / 6, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.fill();
+    ctx.strokeStyle = "#333";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+
+    // 5. 开始提示 或 得分
+    if (!gameStarted) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = "bold 24px 'Microsoft YaHei'";
+        ctx.textAlign = "center";
+        ctx.strokeText("点击屏幕开始游戏", canvas.width / 2, canvas.height / 2);
+        ctx.fillText("点击屏幕开始游戏", canvas.width / 2, canvas.height / 2);
+    } else {
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = "bold 26px 'Microsoft YaHei'";
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#222222";
+        ctx.textAlign = "left";
+        ctx.strokeText("得分: " + score, 25, 45);
+        ctx.fillText("得分: " + score, 25, 45);
+    }
+
+    // 6. 游戏结束界面
+    if (gameOver) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = "#FF3B30";
+        ctx.font = "bold 44px 'Microsoft YaHei'";
+        ctx.textAlign = "center";
+        ctx.strokeText("游戏结束", canvas.width / 2, canvas.height / 2 - 20);
+        ctx.fillText("游戏结束", canvas.width / 2, canvas.height / 2 - 20);
+
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = "bold 20px 'Microsoft YaHei'";
+        ctx.strokeText("点击重来", canvas.width / 2, canvas.height / 2 + 40);
+        ctx.fillText("点击重来", canvas.width / 2, canvas.height / 2 + 40);
+    }
+}
+
+// --- 游戏主循环 ---
+function gameLoop() {
+    update();
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+
+</body>
+</html>
